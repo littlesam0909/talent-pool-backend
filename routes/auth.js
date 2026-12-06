@@ -96,5 +96,107 @@ router.get('/me', requireAuth, async (req, res) => {
   }
 });
 
+// 輔助函式：修改密碼後清除同一位老師在「其他裝置／瀏覽器」的舊 Session，保留目前連線
+const revokeOtherSessions = (req, teacherId) => {
+  return new Promise((resolve) => {
+    const store = req.sessionStore;
+    if (!store || typeof store.all !== 'function') {
+      return resolve(0);
+    }
+
+    store.all((err, sessions) => {
+      if (err || !Array.isArray(sessions)) {
+        return resolve(0);
+      }
+
+      const otherSessions = sessions.filter((sess) => {
+        const sid = sess?.id || sess?.sid;
+        return (
+          sess &&
+          String(sess.teacherId) === String(teacherId) &&
+          sid &&
+          String(sid) !== String(req.sessionID)
+        );
+      });
+
+      if (otherSessions.length === 0) {
+        return resolve(0);
+      }
+
+      let revoked = 0;
+      let pending = otherSessions.length;
+
+      otherSessions.forEach((sess) => {
+        const sid = sess.id || sess.sid;
+        store.destroy(sid, (destroyErr) => {
+          if (!destroyErr) revoked += 1;
+          pending -= 1;
+          if (pending === 0) resolve(revoked);
+        });
+      });
+    });
+  });
+};
+
+// 4. 教師自主修改密碼：PATCH /api/auth/password（需驗證舊密碼）
+router.patch('/password', requireAuth, async (req, res) => {
+  try {
+    const body = req.body || {};
+    const currentPassword = body.currentPassword ?? body.oldPassword ?? body.current_password;
+    const newPassword = body.newPassword ?? body.new_password;
+
+    if (!currentPassword || !newPassword) {
+      return res.status(400).json({
+        success: false,
+        message: '請同時輸入目前密碼（currentPassword）與新密碼（newPassword）'
+      });
+    }
+
+    if (String(newPassword).length < 8) {
+      return res.status(400).json({
+        success: false,
+        message: '新密碼長度至少需要 8 個字元'
+      });
+    }
+
+    if (String(currentPassword) === String(newPassword)) {
+      return res.status(400).json({
+        success: false,
+        message: '新密碼不可與目前密碼相同'
+      });
+    }
+
+    const teacher = await Teacher.findById(req.session.teacherId).select('+password');
+    if (!teacher || !teacher.is_active) {
+      return res.status(401).json({
+        success: false,
+        message: '帳號無效或已停用'
+      });
+    }
+
+    const isMatch = await teacher.comparePassword(String(currentPassword));
+    if (!isMatch) {
+      return res.status(401).json({
+        success: false,
+        message: '目前密碼不正確'
+      });
+    }
+
+    // 使用 .save() 觸發 Teacher 模型的 bcrypt 12 輪密碼雜湊鉤子
+    teacher.password = String(newPassword);
+    await teacher.save();
+
+    const revokedOtherSessions = await revokeOtherSessions(req, teacher._id);
+
+    res.json({
+      success: true,
+      message: '密碼修改成功',
+      revokedOtherSessions
+    });
+  } catch (error) {
+    console.error('Change Password Error:', error);
+    res.status(500).json({ success: false, message: '修改密碼失敗' });
+  }
+});
 
 module.exports = router;

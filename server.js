@@ -10,6 +10,7 @@ const authRoutes = require('./routes/auth');
 const userRoutes = require('./routes/users');
 const talentRoutes = require('./routes/talents');
 const studentRoutes = require('./routes/students');
+const configRoutes = require('./routes/config');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -53,6 +54,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/talents', talentRoutes);
 app.use('/api/students', studentRoutes);
+app.use('/api/config', configRoutes);
 
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`🚀 後端伺服器已啟動，監聽位址：http://127.0.0.1:${PORT}`);
