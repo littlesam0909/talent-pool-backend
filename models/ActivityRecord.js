@@ -54,7 +54,7 @@ const ActivityRecordSchema = new mongoose.Schema(
     },
     event_date: {
       type: Date,
-      default: Date.now // 對應 Excel「日期」
+      default: null // 對應 Excel「日期」（歷史或未填日期紀錄保留 null，避免誤顯示查詢當下時間）
     },
     teacher_in_charge: {
       type: String,
@@ -86,7 +86,7 @@ const ActivityRecordSchema = new mongoose.Schema(
     activity_type: {
       type: String,
       default: '其他',
-      trim: true // 對應 Excel「比賽/活動類型」（運動、音樂、表演藝術、制服團隊、學術、其他）
+      trim: true // 對應 Excel「比賽/活動類型」（運動、音樂、表演藝術、制服團隊、學術、科技、其他）
     },
     award: {
       type: String,

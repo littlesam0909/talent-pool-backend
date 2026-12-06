@@ -33,7 +33,7 @@ const SCHOOL_OPTIONS = {
   categories: ['校外', '校內'],
   participation_types: ['個人', '隊際'],
   scales: ['國際性', '全港性', '地區性', '校內'],
-  activity_types: ['運動', '音樂', '表演藝術', '制服團隊', '學術', '其他'],
+  activity_types: ['運動', '音樂', '表演藝術', '制服團隊', '學術', '科技', '其他'],
   awards: ['第一名/冠軍/金獎', '第二名/亞軍/銀獎', '第三名/季軍/銅獎', '其他', '沒有'],
   merits: ['好名', '優點', '小功', '大功', '沒有'],
   service_types: [
@@ -1231,6 +1231,7 @@ router.get('/', async (req, res) => {
         .sort(sortOption)
         .skip(skip)
         .limit(limit)
+        .lean()
     ]);
 
     res.json({
@@ -1392,7 +1393,7 @@ router.get('/:id', async (req, res) => {
       return res.status(400).json({ message: '無效的紀錄 ID 格式' });
     }
 
-    const record = await ActivityRecord.findById(id);
+    const record = await ActivityRecord.findById(id).lean();
     if (!record) {
       return res.status(404).json({ message: '找不到該筆紀錄' });
     }
