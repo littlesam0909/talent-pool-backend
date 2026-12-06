@@ -72,7 +72,12 @@ async function patchHistoryRecords() {
 
     const otherAwardNote = String(row['其他獎項 請註明:'] || '').trim();
     const rawPart = String(row['隊際/個人'] || '').trim();
-    const totalScore = Number(row['總分']) || Number(doc.teacher_evaluation_score) || 0;
+    const rawTotalScore = row['總分'];
+    const parsedTotalScore = Number(rawTotalScore);
+    const totalScore =
+      rawTotalScore !== undefined && rawTotalScore !== null && String(rawTotalScore).trim() !== '' && !Number.isNaN(parsedTotalScore)
+        ? parsedTotalScore
+        : (Number(doc.teacher_evaluation_score) || 0);
 
     if (otherAwardNote) {
       otherAwardCount++;
