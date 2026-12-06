@@ -43,6 +43,16 @@ const SCHOOL_OPTIONS = {
     '環境保護或生態教育',
     '綜合服務及其他'
   ],
+  smart_tags: [
+    { key: 'linguistic', label: '語言智能出眾' },
+    { key: 'logic_math', label: '邏輯數學智能出眾' },
+    { key: 'interpersonal', label: '人際關係智能出眾' },
+    { key: 'intrapersonal', label: '自省智能出眾' },
+    { key: 'musical', label: '音樂智能出眾' },
+    { key: 'spatial', label: '空間智能出眾' },
+    { key: 'bodily', label: '身體動覺智能出眾' },
+    { key: 'naturalist', label: '自然辨識智能出眾' }
+  ],
   group_names: [
     '合唱團', '古箏班', '長笛班', '小提琴班', '木結他班(初階)', '木結他班(進階)',
     '夏威夷小結他', '流行樂爵士鼓班', '電結他班', '低音電結他班', '中文戲劇學會',
@@ -58,13 +68,91 @@ const SCHOOL_OPTIONS = {
   ]
 };
 
+// 多元智能鍵名與中文別名對照表
+const SMART_TAG_ALIASES = {
+  linguistic: 'linguistic',
+  '語言': 'linguistic',
+  '語言智能': 'linguistic',
+  '語言智能出眾': 'linguistic',
+  logic_math: 'logic_math',
+  '邏輯數學': 'logic_math',
+  '邏輯數學智能': 'logic_math',
+  '邏輯數學智能出眾': 'logic_math',
+  interpersonal: 'interpersonal',
+  '人際關係': 'interpersonal',
+  '人際關係智能': 'interpersonal',
+  '人際關係智能出眾': 'interpersonal',
+  intrapersonal: 'intrapersonal',
+  '自省': 'intrapersonal',
+  '自省智能': 'intrapersonal',
+  '自省智能出眾': 'intrapersonal',
+  musical: 'musical',
+  '音樂': 'musical',
+  '音樂智能': 'musical',
+  '音樂智能出眾': 'musical',
+  spatial: 'spatial',
+  '空間': 'spatial',
+  '空間智能': 'spatial',
+  '空間智能出眾': 'spatial',
+  bodily: 'bodily',
+  '身體動覺': 'bodily',
+  '身體動覺智能': 'bodily',
+  '身體動覺智能出眾': 'bodily',
+  naturalist: 'naturalist',
+  '自然辨識': 'naturalist',
+  '自然辨識智能': 'naturalist',
+  '自然辨識智能出眾': 'naturalist'
+};
+
+// 允許排序的欄位白名單
+const ALLOWED_SORT_FIELDS = new Set([
+  'event_date',
+  'total_score',
+  'teacher_evaluation_score',
+  'service_hours',
+  'academic_year',
+  'class_name',
+  'class_no',
+  'student_name',
+  'student_id',
+  'created_at',
+  'updated_at'
+]);
+
+const DEFAULT_PAGE_LIMIT = 50;
+const MAX_PAGE_LIMIT = 200;
+
 const TEMPLATE_SAMPLE_NAMES = new Set(['陳大文', '陳小文', '張小文', '王小文', '黃小文']);
 
+// 跳脫所有 RegExp 特殊字元（避免活動名稱如「(女子甲組)」破壞正規表示式）
 const escapeRegex = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const normalizeAcademicYear = (rawYear) => {
   const y = String(rawYear || '2026-2027').trim();
   return /^(\d{4})-(\d{2})$/.test(y) ? y.replace(/^(\d{4})-(\d{2})$/, '$1-20$2') : y;
+};
+
+// 正規化活動名稱供去重比對（去除頭尾空白、合併連續空白、統一小寫）
+const normalizeEventName = (name) => {
+  return String(name || '').trim().replace(/\s+/g, ' ').toLowerCase();
+};
+
+// 將 Date 轉為 UTC 'YYYY-MM-DD' 字串（無日期則回傳空字串）
+const formatDateKeyUTC = (dateVal) => {
+  if (!dateVal) return '';
+  const d = dateVal instanceof Date ? dateVal : new Date(dateVal);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toISOString().slice(0, 10);
+};
+
+// 建構去重唯一鍵：student_id + academic_year + record_type + event_date(YYYY-MM-DD或空字串) + normalize(event_name)
+const buildDedupKey = ({ student_id, academic_year, record_type, event_date, event_name }) => {
+  const sid = String(student_id || '').trim().toUpperCase();
+  const year = normalizeAcademicYear(academic_year);
+  const type = String(record_type || 'award').trim().toLowerCase();
+  const dateKey = formatDateKeyUTC(event_date);
+  const evtKey = normalizeEventName(event_name);
+  return `${sid}|${year}|${type}|${dateKey}|${evtKey}`;
 };
 
 // Excel 儲存格取值輔助函式（自動解開 HLOOKUP 等公式儲存格與富文本）
@@ -87,20 +175,66 @@ const getCleanString = (cell) => {
   return str === '#N/A' ? '' : str;
 };
 
-// 解析日期（優先支援香港 DD/MM/YYYY 格式、Excel Date 物件與序列值）
+// 解析日期並統一正規化為 UTC 00:00:00.000Z（空白則回傳 null，支援 DD/MM/YYYY、YYYY-MM-DD、Excel Date 與序列值）
 const parseExcelDate = (raw) => {
-  if (!raw) return new Date();
-  if (raw instanceof Date && !isNaN(raw.getTime())) return raw;
+  if (raw === null || raw === undefined || String(raw).trim() === '') {
+    return null;
+  }
+  if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
+    return new Date(Date.UTC(raw.getUTCFullYear(), raw.getUTCMonth(), raw.getUTCDate(), 0, 0, 0, 0));
+  }
   if (typeof raw === 'number') {
-    return new Date(Math.round((raw - 25569) * 86400 * 1000));
+    const d = new Date(Math.round((raw - 25569) * 86400 * 1000));
+    if (Number.isNaN(d.getTime())) return null;
+    return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 0, 0, 0, 0));
   }
   const str = String(raw).trim();
+  // 香港常見 DD/MM/YYYY 或 DD-MM-YYYY
   const dmy = str.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
   if (dmy) {
-    return new Date(Number(dmy[3]), Number(dmy[2]) - 1, Number(dmy[1]));
+    return new Date(Date.UTC(Number(dmy[3]), Number(dmy[2]) - 1, Number(dmy[1]), 0, 0, 0, 0));
+  }
+  // ISO YYYY-MM-DD 或 YYYY/MM/DD
+  const ymd = str.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+  if (ymd) {
+    return new Date(Date.UTC(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]), 0, 0, 0, 0));
   }
   const parsed = new Date(str);
-  return isNaN(parsed.getTime()) ? new Date() : parsed;
+  if (Number.isNaN(parsed.getTime())) return null;
+  return new Date(Date.UTC(parsed.getUTCFullYear(), parsed.getUTCMonth(), parsed.getUTCDate(), 0, 0, 0, 0));
+};
+
+// 解析查詢篩選的 UTC 起迄時間（00:00:00.000Z 或 23:59:59.999Z）
+const parseUTCDateBound = (raw, isEndOfDay = false) => {
+  if (!raw || String(raw).trim() === '') return null;
+  const str = String(raw).trim();
+
+  let year;
+  let month;
+  let day;
+
+  const ymd = str.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+  const dmy = !ymd ? str.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/) : null;
+
+  if (ymd) {
+    year = Number(ymd[1]);
+    month = Number(ymd[2]) - 1;
+    day = Number(ymd[3]);
+  } else if (dmy) {
+    year = Number(dmy[3]);
+    month = Number(dmy[2]) - 1;
+    day = Number(dmy[1]);
+  } else {
+    const parsed = new Date(str);
+    if (Number.isNaN(parsed.getTime())) return null;
+    year = parsed.getUTCFullYear();
+    month = parsed.getUTCMonth();
+    day = parsed.getUTCDate();
+  }
+
+  return isEndOfDay
+    ? new Date(Date.UTC(year, month, day, 23, 59, 59, 999))
+    : new Date(Date.UTC(year, month, day, 0, 0, 0, 0));
 };
 
 const parseExcelBool = (raw) => {
@@ -110,9 +244,33 @@ const parseExcelBool = (raw) => {
   return ['true', 'yes', 'y', '1', '是', '有', '✓', '✔'].includes(String(raw).trim().toLowerCase());
 };
 
+const parseQueryBool = (raw) => {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return undefined;
+  const s = String(raw).trim().toLowerCase();
+  if (['true', '1', 'yes', 'y'].includes(s)) return true;
+  if (['false', '0', 'no', 'n'].includes(s)) return false;
+  return undefined;
+};
+
 const parseScore = (raw) => {
   const n = Number(raw);
   return [1, 2, 3].includes(n) ? n : 2;
+};
+
+// 讀取系統設定（相容 'default' 與 initDb 建立的 'scoring_rules'）
+const loadSystemConfig = async () => {
+  const configs = await SystemConfig.find({
+    config_key: { $in: ['default', 'scoring_rules'] }
+  }).lean();
+  if (!configs || configs.length === 0) return null;
+  return configs.find((c) => c.config_key === 'default') || configs[0];
+};
+
+// 從 Map 或 Plain Object 取分數值
+const getScoreValue = (mapOrObj, key) => {
+  if (!mapOrObj || key === undefined || key === null) return undefined;
+  if (mapOrObj instanceof Map) return mapOrObj.get(key);
+  return mapOrObj[key];
 };
 
 // 從 Student.academic_history 查找學生
@@ -121,7 +279,7 @@ const resolveStudentFromHistory = async ({ student_id, academic_year, class_name
 
   if (student_id) {
     const stu = await Student.findOne({
-      _id: new RegExp(`^${escapeRegex(student_id.trim())}$`, 'i')
+      _id: new RegExp(`^${escapeRegex(String(student_id).trim())}$`, 'i')
     });
     if (!stu) return null;
     const hist = stu.academic_history.find((h) => h.academic_year === year)
@@ -141,7 +299,7 @@ const resolveStudentFromHistory = async ({ student_id, academic_year, class_name
 
   const normalizedClass = String(class_name).toUpperCase().trim();
   const normalizedNo = Number(class_no);
-  if (isNaN(normalizedNo)) return null;
+  if (Number.isNaN(normalizedNo)) return null;
 
   const stu = await Student.findOne({
     academic_history: {
@@ -167,22 +325,21 @@ const resolveStudentFromHistory = async ({ student_id, academic_year, class_name
 // 計算單筆紀錄分數
 const computeRecordScore = async ({ scale, award, teacher_evaluation_score }, cachedConfig = undefined) => {
   const perf = Number(teacher_evaluation_score) || 2;
-  const cfg = cachedConfig !== undefined
-    ? cachedConfig
-    : await SystemConfig.findOne({ config_key: 'default' }).lean();
+  const cfg = cachedConfig !== undefined ? cachedConfig : await loadSystemConfig();
 
   if (!cfg) return perf;
 
-  const scopePts = cfg.scope_scores?.[scale] || 0;
-  const awardPts = cfg.award_scores?.[award] || 0;
-  const perfPts = cfg.performance_scores?.[String(perf)] ?? perf;
+  const scopePts = Number(getScoreValue(cfg.scope_scores, scale)) || 0;
+  const awardPts = Number(getScoreValue(cfg.award_scores, award)) || 0;
+  const rawPerfPts = getScoreValue(cfg.performance_scores, String(perf));
+  const perfPts = rawPerfPts !== undefined ? Number(rawPerfPts) : perf;
   return scopePts + awardPts + perfPts;
 };
 
 // 同步更新 Student.talent_summary
 const syncStudentTalentSummary = async (studentId) => {
   if (!studentId) return;
-  const idRegex = new RegExp(`^${escapeRegex(studentId)}$`, 'i');
+  const idRegex = new RegExp(`^${escapeRegex(String(studentId).trim())}$`, 'i');
 
   const result = await ActivityRecord.aggregate([
     { $match: { student_id: idRegex } },
@@ -211,53 +368,374 @@ const syncStudentTalentSummary = async (studentId) => {
   );
 };
 
-// 共用查詢條件建構器（供列表查詢與 Excel 匯出共用）
-const buildQueryFilter = (query) => {
+// 全欄位動態查詢條件建構器（供列表查詢、統計端點與 Excel 匯出共用）
+const buildQueryFilter = (query = {}) => {
   const {
-    student_id, record_type, academic_year, class_name,
-    activity_type, group_name, teacher_in_charge, q
+    academic_year,
+    record_type,
+    class_name,
+    class_no,
+    student_id,
+    student_name,
+    category,
+    participation_type,
+    activity_type,
+    service_type,
+    volunteer_role,
+    group_name,
+    scale,
+    award,
+    other_award_note,
+    recommended_merit,
+    teacher_in_charge,
+    organizer,
+    event_name,
+    has_certificate,
+    has_trophy_or_medal,
+    missing_other_note,
+    smart_tag,
+    smart_tag_mode,
+    date_from,
+    date_to,
+    min_score,
+    max_score,
+    teacher_evaluation_score,
+    min_hours,
+    max_hours,
+    q
   } = query;
 
   const filter = {};
-  if (student_id) filter.student_id = new RegExp(`^${escapeRegex(student_id.trim())}$`, 'i');
-  if (record_type) filter.record_type = record_type;
-  if (academic_year) filter.academic_year = normalizeAcademicYear(academic_year);
-  if (class_name) filter.class_name = class_name.toUpperCase().trim();
-  if (activity_type) filter.activity_type = activity_type.trim();
-  if (group_name) filter.group_name = group_name.trim();
-  if (teacher_in_charge) filter.teacher_in_charge = teacher_in_charge.trim();
+  const andConditions = [];
 
-  if (q && q.trim()) {
-    const regex = new RegExp(escapeRegex(q.trim()), 'i');
-    filter.$or = [
-      { student_id: regex },
-      { student_name: regex },
-      { class_name: regex },
-      { event_name: regex },
-      { organizer: regex },
-      { group_name: regex },
-      { teacher_in_charge: regex },
-      { other_award_note: regex }
-    ];
+  // 1. 精準比對欄位
+  if (academic_year && String(academic_year).trim()) {
+    filter.academic_year = normalizeAcademicYear(academic_year);
   }
+  if (record_type && String(record_type).trim()) {
+    filter.record_type = String(record_type).trim();
+  }
+  if (class_name && String(class_name).trim()) {
+    const rawCls = String(class_name).trim().toUpperCase();
+    // 支援整級查詢（如 "1"、"F1"、"F.1"、"S1" -> 匹配 1A~1Z）或逗號分隔多班（如 "1A,1B"）
+    const formMatch = rawCls.match(/^(?:[FS]\.?)?([1-6])$/);
+    if (formMatch) {
+      filter.class_name = new RegExp(`^${escapeRegex(formMatch[1])}[A-Z0-9]*$`, 'i');
+    } else if (rawCls.includes(',')) {
+      const classes = rawCls
+        .split(',')
+        .map((c) => c.trim())
+        .filter(Boolean);
+      if (classes.length > 0) {
+        filter.class_name = { $in: classes };
+      }
+    } else {
+      filter.class_name = rawCls;
+    }
+  }
+  if (class_no !== undefined && class_no !== null && String(class_no).trim() !== '') {
+    const parsedNo = Number(class_no);
+    if (!Number.isNaN(parsedNo)) {
+      filter.class_no = parsedNo;
+    }
+  }
+  if (student_id && String(student_id).trim()) {
+    filter.student_id = new RegExp(`^${escapeRegex(String(student_id).trim())}$`, 'i');
+  }
+  if (category && String(category).trim()) {
+    filter.category = String(category).trim();
+  }
+  if (participation_type && String(participation_type).trim()) {
+    filter.participation_type = String(participation_type).trim();
+  }
+  if (activity_type && String(activity_type).trim()) {
+    filter.activity_type = String(activity_type).trim();
+  }
+  if (service_type && String(service_type).trim()) {
+    filter.service_type = String(service_type).trim();
+  }
+  if (volunteer_role && String(volunteer_role).trim()) {
+    filter.volunteer_role = String(volunteer_role).trim();
+  }
+  if (group_name && String(group_name).trim()) {
+    filter.group_name = String(group_name).trim();
+  }
+  if (scale && String(scale).trim()) {
+    filter.scale = String(scale).trim();
+  }
+  if (award && String(award).trim()) {
+    filter.award = String(award).trim();
+  }
+  if (recommended_merit && String(recommended_merit).trim()) {
+    filter.recommended_merit = String(recommended_merit).trim();
+  }
+  if (
+    teacher_evaluation_score !== undefined &&
+    teacher_evaluation_score !== null &&
+    String(teacher_evaluation_score).trim() !== ''
+  ) {
+    const parsedEval = Number(teacher_evaluation_score);
+    if (!Number.isNaN(parsedEval)) {
+      filter.teacher_evaluation_score = parsedEval;
+    }
+  }
+
+  // 2. 模糊關鍵字欄位（一律先 escapeRegex 跳脫括號等特殊字元）
+  if (student_name && String(student_name).trim()) {
+    filter.student_name = new RegExp(escapeRegex(String(student_name).trim()), 'i');
+  }
+  if (other_award_note && String(other_award_note).trim()) {
+    filter.other_award_note = new RegExp(escapeRegex(String(other_award_note).trim()), 'i');
+  }
+  if (teacher_in_charge && String(teacher_in_charge).trim()) {
+    filter.teacher_in_charge = new RegExp(escapeRegex(String(teacher_in_charge).trim()), 'i');
+  }
+  if (organizer && String(organizer).trim()) {
+    filter.organizer = new RegExp(escapeRegex(String(organizer).trim()), 'i');
+  }
+  if (event_name && String(event_name).trim()) {
+    filter.event_name = new RegExp(escapeRegex(String(event_name).trim()), 'i');
+  }
+
+  // 3. 布林與特殊條件
+  const certBool = parseQueryBool(has_certificate);
+  if (certBool !== undefined) {
+    filter.has_certificate = certBool;
+  }
+
+  const trophyBool = parseQueryBool(has_trophy_or_medal);
+  if (trophyBool !== undefined) {
+    filter.has_trophy_or_medal = trophyBool;
+  }
+
+  // 一鍵篩出 award === '其他' 但 other_award_note 為空白待補填的紀錄
+  if (parseQueryBool(missing_other_note) === true) {
+    andConditions.push({
+      award: '其他',
+      $or: [
+        { other_award_note: { $exists: false } },
+        { other_award_note: null },
+        { other_award_note: /^\s*$/ }
+      ]
+    });
+  }
+
+  // 多元智能篩選（支援單選、逗號多選或陣列；預設採用 AND 條件，可傳 smart_tag_mode=or 切換為 OR）
+  if (smart_tag !== undefined && smart_tag !== null && String(smart_tag).trim() !== '') {
+    const rawTags = Array.isArray(smart_tag)
+      ? smart_tag
+      : String(smart_tag).split(',');
+    const trimmedTags = rawTags.map((t) => String(t).trim()).filter(Boolean);
+
+    if (trimmedTags.length > 0) {
+      const resolvedKeys = trimmedTags.map((t) => SMART_TAG_ALIASES[t] || SMART_TAG_ALIASES[t.toLowerCase()]);
+      if (resolvedKeys.some((k) => !k)) {
+        // 若包含未定義的智能標籤，確保不會誤回傳未篩選資料
+        andConditions.push({ _id: { $exists: false } });
+      } else {
+        const uniqueKeys = [...new Set(resolvedKeys)];
+        const isOrMode = String(smart_tag_mode || 'and').trim().toLowerCase() === 'or';
+        if (isOrMode && uniqueKeys.length > 1) {
+          andConditions.push({
+            $or: uniqueKeys.map((k) => ({ [`smart_tags.${k}`]: true }))
+          });
+        } else {
+          uniqueKeys.forEach((k) => {
+            andConditions.push({ [`smart_tags.${k}`]: true });
+          });
+        }
+      }
+    }
+  }
+
+  // 4. 區間條件（UTC 日期區間、總分區間、服務時數區間）
+  const fromUTC = parseUTCDateBound(date_from, false);
+  const toUTC = parseUTCDateBound(date_to, true);
+  if (fromUTC || toUTC) {
+    filter.event_date = {};
+    if (fromUTC) filter.event_date.$gte = fromUTC;
+    if (toUTC) filter.event_date.$lte = toUTC;
+  }
+
+  const hasMinScore = min_score !== undefined && min_score !== null && String(min_score).trim() !== '';
+  const hasMaxScore = max_score !== undefined && max_score !== null && String(max_score).trim() !== '';
+  if (hasMinScore || hasMaxScore) {
+    const scoreCond = {};
+    if (hasMinScore && !Number.isNaN(Number(min_score))) scoreCond.$gte = Number(min_score);
+    if (hasMaxScore && !Number.isNaN(Number(max_score))) scoreCond.$lte = Number(max_score);
+    if (Object.keys(scoreCond).length > 0) {
+      filter.total_score = scoreCond;
+    }
+  }
+
+  const hasMinHours = min_hours !== undefined && min_hours !== null && String(min_hours).trim() !== '';
+  const hasMaxHours = max_hours !== undefined && max_hours !== null && String(max_hours).trim() !== '';
+  if (hasMinHours || hasMaxHours) {
+    const hoursCond = {};
+    if (hasMinHours && !Number.isNaN(Number(min_hours))) hoursCond.$gte = Number(min_hours);
+    if (hasMaxHours && !Number.isNaN(Number(max_hours))) hoursCond.$lte = Number(max_hours);
+    if (Object.keys(hoursCond).length > 0) {
+      filter.service_hours = hoursCond;
+    }
+  }
+
+  // 5. 全域綜合關鍵字搜尋 q
+  if (q && String(q).trim()) {
+    const regex = new RegExp(escapeRegex(String(q).trim()), 'i');
+    andConditions.push({
+      $or: [
+        { student_id: regex },
+        { student_name: regex },
+        { class_name: regex },
+        { event_name: regex },
+        { organizer: regex },
+        { group_name: regex },
+        { teacher_in_charge: regex },
+        { other_award_note: regex }
+      ]
+    });
+  }
+
+  if (andConditions.length > 0) {
+    filter.$and = andConditions;
+  }
+
   return filter;
 };
 
+// 建構排序物件（採用白名單防護）
+const buildSortOption = (query = {}) => {
+  const { sort_by, order } = query;
+  if (sort_by && ALLOWED_SORT_FIELDS.has(String(sort_by).trim())) {
+    const field = String(sort_by).trim();
+    const dir = String(order || 'desc').trim().toLowerCase() === 'asc' ? 1 : -1;
+    return { [field]: dir, _id: -1 };
+  }
+  return { academic_year: -1, event_date: -1, created_at: -1, class_name: 1, class_no: 1 };
+};
+
 // =========================================================================
-// 1. 取得前端標準下拉選項
+// 1. 取得前端標準下拉選項（若 SystemConfig 有自訂清單則優先套用）
 // =========================================================================
-router.get('/options', (req, res) => {
-  res.json(SCHOOL_OPTIONS);
+router.get('/options', async (req, res) => {
+  try {
+    const cfg = await loadSystemConfig();
+    res.json({
+      ...SCHOOL_OPTIONS,
+      default_academic_year: cfg?.default_academic_year || '2026-2027',
+      group_names:
+        Array.isArray(cfg?.group_names) && cfg.group_names.length > 0
+          ? cfg.group_names
+          : SCHOOL_OPTIONS.group_names
+    });
+  } catch (error) {
+    res.json(SCHOOL_OPTIONS);
+  }
 });
 
 // =========================================================================
-// 2. 匯出學校標準雙工作表 Excel 報表（獎項 + 義工服務）
+// 2. 活動與義工統計端點（套用與列表相同的全欄位篩選條件，置於 /:id 之前）
+// =========================================================================
+router.get('/stats', async (req, res) => {
+  try {
+    const filter = buildQueryFilter(req.query);
+
+    const [facetResult] = await ActivityRecord.aggregate([
+      { $match: filter },
+      {
+        $facet: {
+          overview: [
+            {
+              $group: {
+                _id: null,
+                total_records: { $sum: 1 },
+                award_records: {
+                  $sum: { $cond: [{ $ne: ['$record_type', 'volunteer'] }, 1, 0] }
+                },
+                volunteer_records: {
+                  $sum: { $cond: [{ $eq: ['$record_type', 'volunteer'] }, 1, 0] }
+                },
+                total_score_sum: { $sum: { $ifNull: ['$total_score', 0] } },
+                total_service_hours: { $sum: { $ifNull: ['$service_hours', 0] } },
+                unique_students: { $addToSet: '$student_id' },
+                missing_other_notes: {
+                  $sum: {
+                    $cond: [
+                      {
+                        $and: [
+                          { $eq: ['$award', '其他'] },
+                          {
+                            $eq: [
+                              { $trim: { input: { $ifNull: ['$other_award_note', ''] } } },
+                              ''
+                            ]
+                          }
+                        ]
+                      },
+                      1,
+                      0
+                    ]
+                  }
+                }
+              }
+            }
+          ],
+          by_activity_type: [
+            { $group: { _id: '$activity_type', count: { $sum: 1 } } },
+            { $sort: { count: -1 } }
+          ],
+          by_scale: [
+            { $group: { _id: '$scale', count: { $sum: 1 } } },
+            { $sort: { count: -1 } }
+          ],
+          by_award: [
+            { $match: { record_type: { $ne: 'volunteer' } } },
+            { $group: { _id: '$award', count: { $sum: 1 } } },
+            { $sort: { count: -1 } }
+          ]
+        }
+      }
+    ]);
+
+    const ov = facetResult?.overview?.[0] || {
+      total_records: 0,
+      award_records: 0,
+      volunteer_records: 0,
+      total_score_sum: 0,
+      total_service_hours: 0,
+      unique_students: [],
+      missing_other_notes: 0
+    };
+
+    res.json({
+      total_records: ov.total_records,
+      award_records: ov.award_records,
+      volunteer_records: ov.volunteer_records,
+      unique_student_count: ov.unique_students.length,
+      total_score_sum: ov.total_score_sum,
+      total_service_hours: ov.total_service_hours,
+      missing_other_notes: ov.missing_other_notes,
+      by_activity_type: facetResult?.by_activity_type || [],
+      by_scale: facetResult?.by_scale || [],
+      by_award: facetResult?.by_award || []
+    });
+  } catch (error) {
+    res.status(500).json({ message: '查詢統計資料失敗', error: error.message });
+  }
+});
+
+// =========================================================================
+// 3. 匯出學校標準雙工作表 Excel 報表（套用全欄位篩選並忽略分頁，置於 /:id 之前）
 // =========================================================================
 router.get('/export', async (req, res) => {
   try {
     const filter = buildQueryFilter(req.query);
+    const sortOption = req.query.sort_by
+      ? buildSortOption(req.query)
+      : { academic_year: -1, event_date: 1, class_name: 1, class_no: 1 };
+
     const records = await ActivityRecord.find(filter)
-      .sort({ academic_year: -1, event_date: 1, class_name: 1, class_no: 1 })
+      .sort(sortOption)
       .lean();
 
     const awardRecords = records.filter((r) => r.record_type !== 'volunteer');
@@ -289,7 +767,7 @@ router.get('/export', async (req, res) => {
     });
 
     awardRecords.forEach((rec) => {
-      const dateStr = rec.event_date ? new Date(rec.event_date).toISOString().slice(0, 10) : '';
+      const dateStr = formatDateKeyUTC(rec.event_date);
       wsAward.addRow([
         rec.category || '校外',
         rec.participation_type || '個人',
@@ -343,7 +821,7 @@ router.get('/export', async (req, res) => {
     });
 
     volunteerRecords.forEach((rec) => {
-      const dateStr = rec.event_date ? new Date(rec.event_date).toISOString().slice(0, 10) : '';
+      const dateStr = formatDateKeyUTC(rec.event_date);
       wsVol.addRow([
         dateStr,
         rec.class_name || '',
@@ -382,7 +860,7 @@ router.get('/export', async (req, res) => {
 });
 
 // =========================================================================
-// 3. 匯入學校標準 Excel 檔案（支援「獎項」與「義工服務」雙工作表及 dry_run 預檢）
+// 4. 匯入學校標準 Excel 檔案（含雙工作表解析、dry_run 預檢與重複紀錄防護）
 // =========================================================================
 router.post('/import', (req, res) => {
   upload.single('file')(req, res, async (uploadErr) => {
@@ -394,14 +872,17 @@ router.post('/import', (req, res) => {
     }
 
     try {
-      const targetYear = normalizeAcademicYear(req.body?.academic_year || req.query?.academic_year);
+      const sysCfg = await loadSystemConfig();
+      const fallbackYear = sysCfg?.default_academic_year || '2026-2027';
+      const targetYear = normalizeAcademicYear(
+        req.body?.academic_year || req.query?.academic_year || fallbackYear
+      );
       const isDryRun = String(req.body?.dry_run || req.query?.dry_run).toLowerCase() === 'true';
 
       const workbook = new ExcelJS.Workbook();
       await workbook.xlsx.load(req.file.buffer);
 
-      const sysCfg = await SystemConfig.findOne({ config_key: 'default' }).lean();
-      const docsToInsert = [];
+      const candidateItems = [];
       const errors = [];
       let skippedSampleRows = 0;
 
@@ -421,14 +902,24 @@ router.post('/import', (req, res) => {
             continue;
           }
 
-          const parsedDate = parseExcelDate(getCellValue(row.getCell(3)));
+          const rawDateCell = getCellValue(row.getCell(3));
+          const parsedDate = parseExcelDate(rawDateCell);
 
           // 自動略過學校範本內建的 2022 範例紀錄
           if (
             noteCol.includes('例子記錄') ||
-            (TEMPLATE_SAMPLE_NAMES.has(rawStudentName) && parsedDate.getFullYear() === 2022)
+            (TEMPLATE_SAMPLE_NAMES.has(rawStudentName) && parsedDate && parsedDate.getUTCFullYear() === 2022)
           ) {
             skippedSampleRows++;
+            continue;
+          }
+
+          if (rawDateCell !== null && rawDateCell !== undefined && String(rawDateCell).trim() !== '' && !parsedDate) {
+            errors.push({
+              sheet: '獎項',
+              row: r,
+              reason: `日期格式無效（${String(rawDateCell).trim()}），請使用 YYYY-MM-DD 或 DD/MM/YYYY`
+            });
             continue;
           }
 
@@ -464,36 +955,40 @@ router.post('/import', (req, res) => {
             sysCfg
           );
 
-          docsToInsert.push({
-            student_id: resolved.student_id,
-            student_name: resolved.student_name,
-            academic_year: resolved.academic_year,
-            class_name: resolved.class_name,
-            class_no: resolved.class_no,
-            record_type: 'award',
-            category: getCleanString(row.getCell(1)) || '校外',
-            participation_type: getCleanString(row.getCell(2)) || '個人',
-            event_date: parsedDate,
-            teacher_in_charge: getCleanString(row.getCell(7)) || '未註明',
-            group_name: getCleanString(row.getCell(8)),
-            organizer: getCleanString(row.getCell(9)),
-            event_name: eventName,
-            activity_type: getCleanString(row.getCell(11)) || '其他',
-            scale,
-            award,
-            other_award_note: getCleanString(row.getCell(14)),
-            teacher_evaluation_score: evalScore,
-            total_score: totalScore,
-            has_certificate: parseExcelBool(getCellValue(row.getCell(16))),
-            has_trophy_or_medal: parseExcelBool(getCellValue(row.getCell(17))),
-            prize_item: getCleanString(row.getCell(18)),
-            student_cash_prize: Number(getCellValue(row.getCell(19))) || 0,
-            teacher_cash_prize: Number(getCellValue(row.getCell(20))) || 0,
-            recommended_merit: getCleanString(row.getCell(21)),
-            merit_count: Number(getCellValue(row.getCell(22))) || 0,
-            import_source: `excel_import:${req.file.originalname}`,
-            created_by: req.session.teacherId,
-            updated_by: req.session.teacherId
+          candidateItems.push({
+            sheet: '獎項',
+            row: r,
+            doc: {
+              student_id: resolved.student_id,
+              student_name: resolved.student_name,
+              academic_year: resolved.academic_year,
+              class_name: resolved.class_name,
+              class_no: resolved.class_no,
+              record_type: 'award',
+              category: getCleanString(row.getCell(1)) || '校外',
+              participation_type: getCleanString(row.getCell(2)) || '個人',
+              event_date: parsedDate,
+              teacher_in_charge: getCleanString(row.getCell(7)) || '未註明',
+              group_name: getCleanString(row.getCell(8)),
+              organizer: getCleanString(row.getCell(9)),
+              event_name: eventName,
+              activity_type: getCleanString(row.getCell(11)) || '其他',
+              scale,
+              award,
+              other_award_note: getCleanString(row.getCell(14)),
+              teacher_evaluation_score: evalScore,
+              total_score: totalScore,
+              has_certificate: parseExcelBool(getCellValue(row.getCell(16))),
+              has_trophy_or_medal: parseExcelBool(getCellValue(row.getCell(17))),
+              prize_item: getCleanString(row.getCell(18)),
+              student_cash_prize: Number(getCellValue(row.getCell(19))) || 0,
+              teacher_cash_prize: Number(getCellValue(row.getCell(20))) || 0,
+              recommended_merit: getCleanString(row.getCell(21)),
+              merit_count: Number(getCellValue(row.getCell(22))) || 0,
+              import_source: `excel_import:${req.file.originalname}`,
+              created_by: req.session.teacherId,
+              updated_by: req.session.teacherId
+            }
           });
         }
       }
@@ -512,10 +1007,20 @@ router.post('/import', (req, res) => {
             continue;
           }
 
-          const parsedDate = parseExcelDate(getCellValue(row.getCell(1)));
+          const rawDateCell = getCellValue(row.getCell(1));
+          const parsedDate = parseExcelDate(rawDateCell);
 
-          if (TEMPLATE_SAMPLE_NAMES.has(rawStudentName) && parsedDate.getFullYear() === 2022) {
+          if (TEMPLATE_SAMPLE_NAMES.has(rawStudentName) && parsedDate && parsedDate.getUTCFullYear() === 2022) {
             skippedSampleRows++;
+            continue;
+          }
+
+          if (rawDateCell !== null && rawDateCell !== undefined && String(rawDateCell).trim() !== '' && !parsedDate) {
+            errors.push({
+              sheet: '義工服務',
+              row: r,
+              reason: `日期格式無效（${String(rawDateCell).trim()}），請使用 YYYY-MM-DD 或 DD/MM/YYYY`
+            });
             continue;
           }
 
@@ -550,30 +1055,34 @@ router.post('/import', (req, res) => {
             sysCfg
           );
 
-          docsToInsert.push({
-            student_id: resolved.student_id,
-            student_name: resolved.student_name,
-            academic_year: resolved.academic_year,
-            class_name: resolved.class_name,
-            class_no: resolved.class_no,
-            record_type: 'volunteer',
-            category: '校外',
-            participation_type: '個人',
-            event_date: parsedDate,
-            teacher_in_charge: getCleanString(row.getCell(5)) || '未註明',
-            group_name: getCleanString(row.getCell(6)),
-            organizer: getCleanString(row.getCell(7)),
-            event_name: eventName,
-            activity_type: '服務/領袖',
-            service_type: getCleanString(row.getCell(9)),
-            scale,
-            volunteer_role: getCleanString(row.getCell(11)) || '參加者',
-            service_hours: Number(getCellValue(row.getCell(12))) || 0,
-            teacher_evaluation_score: evalScore,
-            total_score: totalScore,
-            import_source: `excel_import:${req.file.originalname}`,
-            created_by: req.session.teacherId,
-            updated_by: req.session.teacherId
+          candidateItems.push({
+            sheet: '義工服務',
+            row: r,
+            doc: {
+              student_id: resolved.student_id,
+              student_name: resolved.student_name,
+              academic_year: resolved.academic_year,
+              class_name: resolved.class_name,
+              class_no: resolved.class_no,
+              record_type: 'volunteer',
+              category: '校外',
+              participation_type: '個人',
+              event_date: parsedDate,
+              teacher_in_charge: getCleanString(row.getCell(5)) || '未註明',
+              group_name: getCleanString(row.getCell(6)),
+              organizer: getCleanString(row.getCell(7)),
+              event_name: eventName,
+              activity_type: '服務/領袖',
+              service_type: getCleanString(row.getCell(9)),
+              scale,
+              volunteer_role: getCleanString(row.getCell(11)) || '參加者',
+              service_hours: Number(getCellValue(row.getCell(12))) || 0,
+              teacher_evaluation_score: evalScore,
+              total_score: totalScore,
+              import_source: `excel_import:${req.file.originalname}`,
+              created_by: req.session.teacherId,
+              updated_by: req.session.teacherId
+            }
           });
         }
       }
@@ -584,12 +1093,61 @@ router.post('/import', (req, res) => {
         });
       }
 
-      // 若為預檢模式（dry_run=true），直接回傳解析結果而不寫入資料庫
+      // --- 重複紀錄偵測（同時比對資料庫既有紀錄與同一份 Excel 內的重複列） ---
+      const existingDedupKeys = new Set();
+      if (candidateItems.length > 0) {
+        const uniqueSids = [...new Set(candidateItems.map((item) => item.doc.student_id))];
+        const sidRegexes = uniqueSids.map((sid) => new RegExp(`^${escapeRegex(sid)}$`, 'i'));
+
+        const existingRecords = await ActivityRecord.find({
+          academic_year: targetYear,
+          student_id: { $in: sidRegexes }
+        })
+          .select('student_id academic_year record_type event_date event_name')
+          .lean();
+
+        for (const rec of existingRecords) {
+          existingDedupKeys.add(buildDedupKey(rec));
+        }
+      }
+
+      const seenInFileKeys = new Set();
+      const docsToInsert = [];
+      const duplicates = [];
+
+      for (const item of candidateItems) {
+        const key = buildDedupKey(item.doc);
+        const inDb = existingDedupKeys.has(key);
+        const inFile = seenInFileKeys.has(key);
+
+        if (inDb || inFile) {
+          duplicates.push({
+            sheet: item.sheet,
+            row: item.row,
+            student_id: item.doc.student_id,
+            student_name: item.doc.student_name,
+            class_name: item.doc.class_name,
+            class_no: item.doc.class_no,
+            record_type: item.doc.record_type,
+            event_date: formatDateKeyUTC(item.doc.event_date),
+            event_name: item.doc.event_name,
+            reason: inDb ? '資料庫已存在相同紀錄，自動略過' : '同一份 Excel 內重複出現相同紀錄，自動略過'
+          });
+          continue;
+        }
+
+        seenInFileKeys.add(key);
+        docsToInsert.push(item.doc);
+      }
+
+      // 若為預檢模式（dry_run=true），直接回傳解析與去重結果而不寫入資料庫
       if (isDryRun) {
         return res.json({
           dry_run: true,
           academic_year: targetYear,
           valid_count: docsToInsert.length,
+          skipped_duplicates: duplicates.length,
+          duplicates,
           skipped_sample_rows: skippedSampleRows,
           error_count: errors.length,
           errors,
@@ -598,26 +1156,48 @@ router.post('/import', (req, res) => {
       }
 
       if (docsToInsert.length === 0) {
+        if (duplicates.length > 0 && errors.length === 0) {
+          return res.status(200).json({
+            message: `檔案內所有紀錄皆已存在，已自動略過 ${duplicates.length} 筆重複紀錄`,
+            academic_year: targetYear,
+            imported_count: 0,
+            affected_students: 0,
+            skipped_duplicates: duplicates.length,
+            duplicates,
+            skipped_sample_rows: skippedSampleRows,
+            error_count: 0,
+            errors: []
+          });
+        }
+
         return res.status(400).json({
-          message: '沒有可匯入的有效紀錄（請確認是否只包含範本範例列或存在格式錯誤）',
+          message: '沒有可匯入的有效紀錄（請確認是否只包含範本範例列、重複紀錄或存在格式錯誤）',
+          skipped_duplicates: duplicates.length,
+          duplicates,
           skipped_sample_rows: skippedSampleRows,
+          error_count: errors.length,
           errors
         });
       }
 
       const inserted = await ActivityRecord.insertMany(docsToInsert);
 
-      // 同步重算所有受影響學生的 talent_summary
+      // 同步重算所有受影響學生的 talent_summary.total_accumulated_score
       const affectedStudentIds = [...new Set(inserted.map((d) => d.student_id))];
       for (const sid of affectedStudentIds) {
         await syncStudentTalentSummary(sid);
       }
 
       res.status(201).json({
-        message: `成功匯入 ${inserted.length} 筆紀錄`,
+        message:
+          duplicates.length > 0
+            ? `成功匯入 ${inserted.length} 筆紀錄（已自動略過 ${duplicates.length} 筆重複紀錄）`
+            : `成功匯入 ${inserted.length} 筆紀錄`,
         academic_year: targetYear,
         imported_count: inserted.length,
         affected_students: affectedStudentIds.length,
+        skipped_duplicates: duplicates.length,
+        duplicates,
         skipped_sample_rows: skippedSampleRows,
         error_count: errors.length,
         errors
@@ -629,22 +1209,45 @@ router.post('/import', (req, res) => {
 });
 
 // =========================================================================
-// 4. 查詢得獎與義工紀錄列表
+// 5. 查詢得獎與義工紀錄列表（支援全欄位組合搜尋、排序白名單與分頁上限）
 // =========================================================================
 router.get('/', async (req, res) => {
   try {
     const filter = buildQueryFilter(req.query);
-    const records = await ActivityRecord.find(filter)
-      .sort({ academic_year: -1, event_date: -1, created_at: -1, class_name: 1, class_no: 1 });
+    const sortOption = buildSortOption(req.query);
 
-    res.json({ count: records.length, records });
+    const rawPage = parseInt(req.query.page, 10);
+    const rawLimit = parseInt(req.query.limit, 10);
+    const page = Number.isInteger(rawPage) && rawPage > 0 ? rawPage : 1;
+    const limit =
+      Number.isInteger(rawLimit) && rawLimit > 0
+        ? Math.min(rawLimit, MAX_PAGE_LIMIT)
+        : DEFAULT_PAGE_LIMIT;
+    const skip = (page - 1) * limit;
+
+    const [total, records] = await Promise.all([
+      ActivityRecord.countDocuments(filter),
+      ActivityRecord.find(filter)
+        .sort(sortOption)
+        .skip(skip)
+        .limit(limit)
+    ]);
+
+    res.json({
+      total,
+      page,
+      limit,
+      total_pages: total > 0 ? Math.ceil(total / limit) : 0,
+      count: records.length,
+      records
+    });
   } catch (error) {
     res.status(500).json({ message: '查詢紀錄失敗', error: error.message });
   }
 });
 
 // =========================================================================
-// 5. 新增單筆紀錄
+// 6. 新增單筆紀錄
 // =========================================================================
 router.post('/', async (req, res) => {
   try {
@@ -662,14 +1265,19 @@ router.post('/', async (req, res) => {
       });
     }
 
+    const isVolunteer = payload.record_type === 'volunteer';
     const totalScore = await computeRecordScore({
       scale: payload.scale,
-      award: payload.award,
+      award: isVolunteer ? '沒有' : payload.award,
       teacher_evaluation_score: payload.teacher_evaluation_score
     });
 
+    const normalizedEventDate =
+      payload.event_date !== undefined ? parseExcelDate(payload.event_date) : undefined;
+
     const newRecord = await ActivityRecord.create({
       ...payload,
+      ...(normalizedEventDate !== undefined ? { event_date: normalizedEventDate } : {}),
       student_id: resolved.student_id,
       student_name: resolved.student_name,
       academic_year: resolved.academic_year,
@@ -693,7 +1301,7 @@ router.post('/', async (req, res) => {
 });
 
 // =========================================================================
-// 6. 批次建立隊際比賽／集體義工紀錄
+// 7. 批次建立隊際比賽／集體義工紀錄
 // =========================================================================
 router.post('/batch', async (req, res) => {
   try {
@@ -707,6 +1315,11 @@ router.post('/batch', async (req, res) => {
     if (!event_name || !teacher_in_charge) {
       return res.status(400).json({ message: '共同活動資料需包含活動名稱與負責老師' });
     }
+
+    const sysCfg = await loadSystemConfig();
+    const normalizedEventDate =
+      common_data.event_date !== undefined ? parseExcelDate(common_data.event_date) : undefined;
+    const isVolunteer = common_data.record_type === 'volunteer';
 
     const docsToInsert = [];
     const affectedStudentIds = new Set();
@@ -726,15 +1339,19 @@ router.post('/batch', async (req, res) => {
       }
 
       const evalScore = stu.teacher_evaluation_score || common_data.teacher_evaluation_score || 2;
-      const totalScore = await computeRecordScore({
-        scale: common_data.scale,
-        award: common_data.award,
-        teacher_evaluation_score: evalScore
-      });
+      const totalScore = await computeRecordScore(
+        {
+          scale: common_data.scale,
+          award: isVolunteer ? '沒有' : common_data.award,
+          teacher_evaluation_score: evalScore
+        },
+        sysCfg
+      );
 
       affectedStudentIds.add(resolved.student_id);
       docsToInsert.push({
         ...common_data,
+        ...(normalizedEventDate !== undefined ? { event_date: normalizedEventDate } : {}),
         participation_type: common_data.participation_type || '隊際',
         student_id: resolved.student_id,
         student_name: resolved.student_name,
@@ -766,7 +1383,28 @@ router.post('/batch', async (req, res) => {
 });
 
 // =========================================================================
-// 7. 修改單筆紀錄
+// 8. 查詢單筆紀錄詳情（置於 /options、/stats、/export 之後）
+// =========================================================================
+router.get('/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ message: '無效的紀錄 ID 格式' });
+    }
+
+    const record = await ActivityRecord.findById(id);
+    if (!record) {
+      return res.status(404).json({ message: '找不到該筆紀錄' });
+    }
+
+    res.json({ record });
+  } catch (error) {
+    res.status(500).json({ message: '查詢單筆紀錄失敗', error: error.message });
+  }
+});
+
+// =========================================================================
+// 9. 修改單筆紀錄（重算單筆積分並同步更新學生累積總分）
 // =========================================================================
 router.put('/:id', async (req, res) => {
   try {
@@ -785,9 +1423,14 @@ router.put('/:id', async (req, res) => {
     delete updates.student_id;
     delete updates.created_by;
 
+    if (updates.event_date !== undefined) {
+      updates.event_date = parseExcelDate(updates.event_date);
+    }
+
+    const nextRecordType = updates.record_type ?? existing.record_type;
     updates.total_score = await computeRecordScore({
       scale: updates.scale ?? existing.scale,
-      award: updates.award ?? existing.award,
+      award: nextRecordType === 'volunteer' ? '沒有' : (updates.award ?? existing.award),
       teacher_evaluation_score: updates.teacher_evaluation_score ?? existing.teacher_evaluation_score
     });
 
@@ -809,7 +1452,7 @@ router.put('/:id', async (req, res) => {
 });
 
 // =========================================================================
-// 8. 刪除紀錄（嚴格限定僅限管理員 admin 可執行）
+// 10. 刪除紀錄（嚴格限定僅限管理員 admin 可執行，並同步重算學生累積總分）
 // =========================================================================
 router.delete('/:id', requireRole('admin'), async (req, res) => {
   try {
