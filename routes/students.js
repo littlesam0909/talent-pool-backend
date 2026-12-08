@@ -822,6 +822,60 @@ router.post('/promote', requireRole('admin'), async (req, res) => {
 });
 
 // =========================================================================
+// 3B. 下載空白學生名冊 Excel 標準匯入範本（含 F1~F6 六個年級工作表，管理員專用，置於 /:id 之前）
+// =========================================================================
+router.get('/roster/template', requireRole('admin'), async (req, res) => {
+  try {
+    const workbook = new ExcelJS.Workbook();
+    workbook.creator = 'NLSIPESS Talent Pool System';
+    workbook.created = new Date();
+
+    const headers = ['學生編號', '班別', '班號', '英文姓名', '中文姓名', '性別', '社'];
+
+    ['F1', 'F2', 'F3', 'F4', 'F5', 'F6'].forEach((sheetName) => {
+      const ws = workbook.addWorksheet(sheetName);
+      const headerRow = ws.addRow(headers);
+      headerRow.height = 28;
+      headerRow.eachCell((cell) => {
+        cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1F4E78' } };
+        cell.alignment = { vertical: 'middle', horizontal: 'center' };
+      });
+
+      ws.columns = [
+        { width: 16 },
+        { width: 10 },
+        { width: 10 },
+        { width: 26 },
+        { width: 14 },
+        { width: 10 },
+        { width: 10 }
+      ];
+
+      for (let r = 2; r <= 200; r++) {
+        ws.getCell(r, 6).dataValidation = {
+          type: 'list',
+          allowBlank: true,
+          formulae: ['"男,女"']
+        };
+      }
+    });
+
+    const filename = encodeURIComponent('學生名冊升班匯入範本_F1至F6.xlsx');
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${filename}`);
+
+    await workbook.xlsx.write(res);
+    res.end();
+  } catch (error) {
+    res.status(500).json({ message: '產生學生名冊範本失敗', error: error.message });
+  }
+});
+
+// =========================================================================
 // 4. 新學年升班／Excel 名冊上傳更新 API（相容學校 F1~F6 多工作表，管理員專用，置於 /:id 之前）
 // =========================================================================
 router.post('/roster/import', requireRole('admin'), (req, res) => {

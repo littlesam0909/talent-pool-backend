@@ -63,16 +63,16 @@ router.get('/', async (req, res) => {
 // 2. 管理員建立新教師帳號
 router.post('/', async (req, res) => {
   try {
-    const { email, password, name, department, role } = req.body;
+    const { email, password, name, department, role } = req.body || {};
 
     if (!email || !password || !name) {
       return res.status(400).json({ message: '請完整填寫電郵、密碼與姓名' });
     }
-    if (password.length < 8) {
+    if (String(password).length < 8) {
       return res.status(400).json({ message: '密碼長度至少需要 8 個字元' });
     }
 
-    const existing = await Teacher.findOne({ email: email.toLowerCase().trim() });
+    const existing = await Teacher.findOne({ email: String(email).toLowerCase().trim() });
     if (existing) {
       return res.status(409).json({ message: '此電郵帳號已存在' });
     }
@@ -92,7 +92,8 @@ router.post('/', async (req, res) => {
         email: newTeacher.email,
         name: newTeacher.name,
         department: newTeacher.department,
-        role: newTeacher.role
+        role: newTeacher.role,
+        is_active: newTeacher.is_active
       }
     });
   } catch (error) {
@@ -100,7 +101,7 @@ router.post('/', async (req, res) => {
   }
 });
 
-// 3. 修改教師資料或角色權限（姓名、部門、role）
+// 3. 修改教師資料、角色權限或啟用／停用狀態（姓名、部門、role、is_active）
 router.patch('/:id', async (req, res) => {
   try {
     const { id } = req.params;
@@ -108,21 +109,48 @@ router.patch('/:id', async (req, res) => {
       return res.status(400).json({ message: '無效的教師 ID 格式' });
     }
 
-    const { name, department, role } = req.body;
+    const existingTeacher = await Teacher.findById(id);
+    if (!existingTeacher) {
+      return res.status(404).json({ message: '找不到該教師帳號' });
+    }
+
+    const { name, department, role, is_active } = req.body || {};
+    const isSelf = String(id) === String(req.session.teacherId);
 
     // 防止管理員將自己降級為一般老師
-    if (String(id) === String(req.session.teacherId) && role && role !== 'admin') {
+    if (isSelf && role !== undefined && role !== 'admin') {
       return res.status(400).json({ message: '無法將目前登入的管理員帳號降級' });
     }
 
+    let parsedIsActive;
+    if (is_active !== undefined) {
+      if (typeof is_active === 'boolean') {
+        parsedIsActive = is_active;
+      } else if (String(is_active).toLowerCase() === 'true') {
+        parsedIsActive = true;
+      } else if (String(is_active).toLowerCase() === 'false') {
+        parsedIsActive = false;
+      } else {
+        return res.status(400).json({ message: 'is_active 必須為布林值（true 或 false）' });
+      }
+    }
+
+    // 防止管理員誤將自己的帳號停用
+    if (isSelf && parsedIsActive === false) {
+      return res.status(400).json({ message: '無法停用目前登入的管理員帳號' });
+    }
+
     const updates = {};
-    if (name !== undefined) updates.name = name.trim();
-    if (department !== undefined) updates.department = department.trim();
+    if (name !== undefined) updates.name = String(name).trim();
+    if (department !== undefined) updates.department = String(department).trim();
     if (role !== undefined) {
       if (!['admin', 'teacher'].includes(role)) {
         return res.status(400).json({ message: '角色只能設定為 admin 或 teacher' });
       }
       updates.role = role;
+    }
+    if (parsedIsActive !== undefined) {
+      updates.is_active = parsedIsActive;
     }
 
     const updatedTeacher = await Teacher.findByIdAndUpdate(
@@ -131,18 +159,18 @@ router.patch('/:id', async (req, res) => {
       { new: true, runValidators: true }
     ).select('-password');
 
-    if (!updatedTeacher) {
-      return res.status(404).json({ message: '找不到該教師帳號' });
-    }
-
-    // 若將某位老師降級，順便強制登出其舊 Session 以套用新權限
-    if (role === 'teacher') {
-      await destroyUserSessions(req, id);
+    // 若帳號被停用，或角色權限發生變更（升/降級），立即強制清除該教師在 Redis 的舊 Session
+    let revokedSessions = 0;
+    const roleChanged = updates.role !== undefined && updates.role !== existingTeacher.role;
+    const deactivated = updates.is_active === false;
+    if (!isSelf && (deactivated || roleChanged)) {
+      revokedSessions = await destroyUserSessions(req, id);
     }
 
     res.json({
       message: '教師資料更新成功',
-      user: updatedTeacher
+      user: updatedTeacher,
+      revokedSessions
     });
   } catch (error) {
     res.status(500).json({ message: '更新教師資料失敗', error: error.message });
@@ -157,8 +185,8 @@ router.patch('/:id/password', async (req, res) => {
       return res.status(400).json({ message: '無效的教師 ID 格式' });
     }
 
-    const { newPassword } = req.body;
-    if (!newPassword || newPassword.length < 8) {
+    const { newPassword } = req.body || {};
+    if (!newPassword || String(newPassword).length < 8) {
       return res.status(400).json({ message: '新密碼長度至少需要 8 個字元' });
     }
 
@@ -168,7 +196,7 @@ router.patch('/:id/password', async (req, res) => {
     }
 
     // 使用 .save() 確保觸發 Teacher 模型的 bcrypt 密碼雜湊鉤子
-    teacher.password = newPassword;
+    teacher.password = String(newPassword);
     await teacher.save();
 
     // 清除該教師在 Redis 的現有 Session（若非管理員本人）

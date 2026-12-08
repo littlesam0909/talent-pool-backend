@@ -1,9 +1,11 @@
 {
   "name": "talent-pool-backend",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "description": "香港中學學生人才庫管理系統後端 API",
+  "main": "server.js",
   "scripts": {
+    "start": "node server.js",
+    "init-db": "node scripts/initDb.js",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],

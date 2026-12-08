@@ -5,7 +5,7 @@ const { requireAuth } = require('../middleware/auth');
 
 const router = express.Router();
 
-// 防暴力破解：同一個 IP 在 15 分鐘內最多嘗試登入 5 次
+// 防暴力破解：同一個 IP 在 15 分鐘內最多嘗試登入失敗 5 次（成功登入不計入額度）
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 5,
@@ -15,21 +15,31 @@ const loginLimiter = rateLimit({
   legacyHeaders: false
 });
 
+// 防已解鎖裝置遭暴力猜測舊密碼：同一 IP 15 分鐘內最多允許 5 次密碼驗證失敗
+const passwordLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  skipSuccessfulRequests: true,
+  message: { success: false, message: '密碼驗證失敗次數過多，請 15 分鐘後再試' },
+  standardHeaders: true,
+  legacyHeaders: false
+});
+
 // 1. 老師登入：POST /api/auth/login
 router.post('/login', loginLimiter, async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const { email, password } = req.body || {};
     if (!email || !password) {
       return res.status(400).json({ success: false, message: '請輸入電郵與密碼' });
     }
 
     // 明確選取平時隱藏的 password 欄位
-    const teacher = await Teacher.findOne({ email: email.toLowerCase() }).select('+password');
+    const teacher = await Teacher.findOne({ email: String(email).toLowerCase().trim() }).select('+password');
     if (!teacher || !teacher.is_active) {
       return res.status(401).json({ success: false, message: '電郵或密碼錯誤，或帳號已停用' });
     }
 
-    const isMatch = await teacher.comparePassword(password);
+    const isMatch = await teacher.comparePassword(String(password));
     if (!isMatch) {
       return res.status(401).json({ success: false, message: '電郵或密碼錯誤' });
     }
@@ -69,7 +79,13 @@ router.post('/logout', (req, res) => {
     if (err) {
       return res.status(500).json({ success: false, message: '登出失敗' });
     }
-    res.clearCookie('tp.sid');
+    // 帶上與建立 Session 一致的 Cookie 屬性（Express 5 / HTTPS 瀏覽器相容）
+    res.clearCookie('tp.sid', {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      path: '/'
+    });
     res.json({ success: true, message: '已成功登出' });
   });
 });
@@ -138,8 +154,8 @@ const revokeOtherSessions = (req, teacherId) => {
   });
 };
 
-// 4. 教師自主修改密碼：PATCH /api/auth/password（需驗證舊密碼）
-router.patch('/password', requireAuth, async (req, res) => {
+// 4. 教師自主修改密碼：PATCH /api/auth/password（需驗證舊密碼 + 速率限制保護）
+router.patch('/password', requireAuth, passwordLimiter, async (req, res) => {
   try {
     const body = req.body || {};
     const currentPassword = body.currentPassword ?? body.oldPassword ?? body.current_password;

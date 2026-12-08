@@ -4,3 +4,5 @@ node_modules/
 data/
 *.xlsx
 *.xls
+.DS_Store
+cookie.txt

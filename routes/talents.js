@@ -56,15 +56,15 @@ const SCHOOL_OPTIONS = {
   group_names: [
     '合唱團', '古箏班', '長笛班', '小提琴班', '木結他班(初階)', '木結他班(進階)',
     '夏威夷小結他', '流行樂爵士鼓班', '電結他班', '低音電結他班', '中文戲劇學會',
-    'English Drama Club', '香港基督少年軍', '香港紅十字會', '童軍', '弦樂小組',
+    'English Drama Club', '舞蹈學會', '香港基督少年軍', '香港紅十字會', '童軍', '弦樂小組',
     '流行樂隊', '流行聲樂班', '籃球隊 (男子)', '手球隊 (女子)', '足球隊 (男子)',
     '羽毛球隊', '田徑隊', '劍擊隊', '乒乓球隊', '中文學會 (中華文化興趣小組)',
     '數學學會 - 資優數學培訓 (中三至中五)', '基本法大使', '科學學會',
     '人文學科學會', '歷史學會', '科技與生活學會', '中文科', '英文科', '數學科',
     '公經社科', '中史科', '中國文學科', '公民教育科', '化學科', '世史科',
     '生物科', '地理科', '物理科', '科學科', '音樂科', '家政科', '商科',
-    '設計與科技科', '普通話科', '視藝科', '經濟科', '電腦科', '歷史與文化科',
-    '體育科', '校園電視台', '攝影學會', 'Smartteen', '高中OLE', '其他'
+    '設計與科技科', '普通話科', '視藝科', '經濟科', '電腦科', '創意媒體科',
+    '歷史與文化科', '體育科', '校園電視台', '攝影學會', 'Smartteen', '高中OLE', '其他'
   ]
 };
 
@@ -860,6 +860,193 @@ router.get('/export', async (req, res) => {
 });
 
 // =========================================================================
+// 3B. 下載空白雙工作表 Excel 標準匯入範本（含下拉選單驗證與自動略過的範例列，置於 /:id 之前）
+// =========================================================================
+router.get('/template', async (req, res) => {
+  try {
+    const cfg = await loadSystemConfig();
+    const yearLabel = req.query.academic_year
+      ? normalizeAcademicYear(req.query.academic_year)
+      : (cfg?.default_academic_year || '2026-2027');
+    const groupList =
+      Array.isArray(cfg?.group_names) && cfg.group_names.length > 0
+        ? cfg.group_names
+        : SCHOOL_OPTIONS.group_names;
+
+    const workbook = new ExcelJS.Workbook();
+    workbook.creator = 'NLSIPESS Talent Pool System';
+    workbook.created = new Date();
+
+    // --- 工作表 1：獎項 ---
+    const wsAward = workbook.addWorksheet('獎項');
+    wsAward.addRow([`校內外比賽參與及得獎資料匯入範本（${yearLabel}）`]);
+    wsAward.getRow(1).font = { bold: true, size: 14 };
+
+    const awardHeaders = [
+      '校內/校外', '個人/隊際', '日期', '班別', '學號', '得獎同學', '負責老師',
+      '活動團體\n(學生的所屬團體)', '主辦單位', '比賽項目/ 活動名稱', '比賽/活動類型',
+      '比賽/活動規模', '獎項', '其他獎項，請註明', '學生表現分數(1-3分) [由老師評分]',
+      '證書', '獎盃/獎牌', '獎品', '獎金\n(學生)', '獎金\n(老師)', '建議獎勵', '獎勵數目', '', '備註(系統自動略過範例列)'
+    ];
+    const awardHeaderRow = wsAward.addRow(awardHeaders);
+    awardHeaderRow.height = 32;
+    awardHeaderRow.eachCell((cell, colNum) => {
+      if (colNum <= 22 || colNum === 24) {
+        cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1F4E78' } };
+        cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+      }
+    });
+
+    // 第 3 列：2022 範例列（匯入時系統會自動辨識並略過，方便老師參考填寫格式）
+    const awardSample = wsAward.addRow([
+      '校外', '個人', '2022-05-15', '1A', 1, '陳大文', '陳老師',
+      '乒乓球隊', '中國香港學界體育聯會', '學界乒乓球比賽(男丙單打)', '運動',
+      '地區性', '第一名/冠軍/金獎', '', 3,
+      '是', '是', '', 0, 0, '小功', 1, '', '例子記錄（請從第 4 列開始填寫，或直接覆蓋此列）'
+    ]);
+    awardSample.font = { italic: true, color: { argb: 'FF666666' } };
+
+    wsAward.columns = [
+      { width: 11 }, { width: 11 }, { width: 14 }, { width: 8 }, { width: 8 },
+      { width: 12 }, { width: 12 }, { width: 22 }, { width: 22 }, { width: 32 },
+      { width: 15 }, { width: 14 }, { width: 18 }, { width: 18 }, { width: 16 },
+      { width: 8 }, { width: 10 }, { width: 14 }, { width: 10 }, { width: 10 },
+      { width: 11 }, { width: 10 }, { width: 3 }, { width: 36 }
+    ];
+
+    // --- 工作表 2：義工服務 ---
+    const wsVol = workbook.addWorksheet('義工服務');
+    wsVol.addRow([`學生義工服務參與紀錄匯入範本（${yearLabel}）`]);
+    wsVol.getRow(1).font = { bold: true, size: 14 };
+
+    const volHeaders = [
+      '日期', '班別', '學號', '得獎同學', '負責老師', '活動團體\n(學生的所屬團體)',
+      '主辦單位', '義工服務項目/名稱', '服務類型', '服務規模', '學生參加角色',
+      '時數(小時)', '學生表現分數(1-3分)\n[由老師評分]'
+    ];
+    const volHeaderRow = wsVol.addRow(volHeaders);
+    volHeaderRow.height = 32;
+    volHeaderRow.eachCell((cell) => {
+      cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF2E75B6' } };
+      cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    });
+
+    const volSample = wsVol.addRow([
+      '2022-06-20', '1A', 1, '陳大文', '李老師', '童軍',
+      '屯門區青少年中心', '長者中心探訪活動', '長者服務', '地區性', '參加者', 4, 3
+    ]);
+    volSample.font = { italic: true, color: { argb: 'FF666666' } };
+
+    wsVol.columns = [
+      { width: 14 }, { width: 8 }, { width: 8 }, { width: 12 }, { width: 12 },
+      { width: 22 }, { width: 22 }, { width: 32 }, { width: 24 }, { width: 13 },
+      { width: 14 }, { width: 12 }, { width: 16 }
+    ];
+
+    // --- 隱藏參考工作表：存放 60+ 個活動團體供 Excel 下拉驗證引用（避免超過 Excel 255 字元上限） ---
+    const wsRef = workbook.addWorksheet('選項參考', { state: 'veryHidden' });
+    groupList.forEach((g, idx) => {
+      wsRef.getCell(idx + 1, 1).value = g;
+    });
+    const groupRangeFormula = `'選項參考'!$A$1:$A$${groupList.length}`;
+
+    // 為第 3 至 200 列套用下拉選單驗證
+    for (let r = 3; r <= 200; r++) {
+      wsAward.getCell(r, 1).dataValidation = {
+        type: 'list',
+        allowBlank: true,
+        formulae: [`"${SCHOOL_OPTIONS.categories.join(',')}"`]
+      };
+      wsAward.getCell(r, 2).dataValidation = {
+        type: 'list',
+        allowBlank: true,
+        formulae: [`"${SCHOOL_OPTIONS.participation_types.join(',')}"`]
+      };
+      wsAward.getCell(r, 8).dataValidation = {
+        type: 'list',
+        allowBlank: true,
+        formulae: [groupRangeFormula]
+      };
+      wsAward.getCell(r, 11).dataValidation = {
+        type: 'list',
+        allowBlank: true,
+        formulae: [`"${SCHOOL_OPTIONS.activity_types.join(',')}"`]
+      };
+      wsAward.getCell(r, 12).dataValidation = {
+        type: 'list',
+        allowBlank: true,
+        formulae: [`"${SCHOOL_OPTIONS.scales.join(',')}"`]
+      };
+      wsAward.getCell(r, 13).dataValidation = {
+        type: 'list',
+        allowBlank: true,
+        formulae: [`"${SCHOOL_OPTIONS.awards.join(',')}"`]
+      };
+      wsAward.getCell(r, 15).dataValidation = {
+        type: 'list',
+        allowBlank: true,
+        formulae: ['"1,2,3"']
+      };
+      wsAward.getCell(r, 16).dataValidation = {
+        type: 'list',
+        allowBlank: true,
+        formulae: ['"是,否"']
+      };
+      wsAward.getCell(r, 17).dataValidation = {
+        type: 'list',
+        allowBlank: true,
+        formulae: ['"是,否"']
+      };
+      wsAward.getCell(r, 21).dataValidation = {
+        type: 'list',
+        allowBlank: true,
+        formulae: [`"${SCHOOL_OPTIONS.merits.join(',')}"`]
+      };
+
+      wsVol.getCell(r, 6).dataValidation = {
+        type: 'list',
+        allowBlank: true,
+        formulae: [groupRangeFormula]
+      };
+      wsVol.getCell(r, 9).dataValidation = {
+        type: 'list',
+        allowBlank: true,
+        formulae: [`"${SCHOOL_OPTIONS.service_types.join(',')}"`]
+      };
+      wsVol.getCell(r, 10).dataValidation = {
+        type: 'list',
+        allowBlank: true,
+        formulae: [`"${SCHOOL_OPTIONS.scales.join(',')}"`]
+      };
+      wsVol.getCell(r, 11).dataValidation = {
+        type: 'list',
+        allowBlank: true,
+        formulae: ['"參加者,統籌者"']
+      };
+      wsVol.getCell(r, 13).dataValidation = {
+        type: 'list',
+        allowBlank: true,
+        formulae: ['"1,2,3"']
+      };
+    }
+
+    const filename = encodeURIComponent(`比賽獎項及義工紀錄匯入範本_${yearLabel}.xlsx`);
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${filename}`);
+
+    await workbook.xlsx.write(res);
+    res.end();
+  } catch (error) {
+    res.status(500).json({ message: '產生 Excel 範本失敗', error: error.message });
+  }
+});
+
+// =========================================================================
 // 4. 匯入學校標準 Excel 檔案（含雙工作表解析、dry_run 預檢與重複紀錄防護）
 // =========================================================================
 router.post('/import', (req, res) => {
@@ -1273,11 +1460,20 @@ router.post('/', async (req, res) => {
       teacher_evaluation_score: payload.teacher_evaluation_score
     });
 
-    const normalizedEventDate =
-      payload.event_date !== undefined ? parseExcelDate(payload.event_date) : undefined;
+    let normalizedEventDate;
+    if (payload.event_date !== undefined) {
+      const hasRawDate = payload.event_date !== null && String(payload.event_date).trim() !== '';
+      normalizedEventDate = parseExcelDate(payload.event_date);
+      if (hasRawDate && !normalizedEventDate) {
+        return res.status(400).json({ message: '日期格式無效，請使用 YYYY-MM-DD 或 DD/MM/YYYY' });
+      }
+    }
+
+    const cleanPayload = { ...payload };
+    delete cleanPayload._id;
 
     const newRecord = await ActivityRecord.create({
-      ...payload,
+      ...cleanPayload,
       ...(normalizedEventDate !== undefined ? { event_date: normalizedEventDate } : {}),
       student_id: resolved.student_id,
       student_name: resolved.student_name,
@@ -1317,10 +1513,20 @@ router.post('/batch', async (req, res) => {
       return res.status(400).json({ message: '共同活動資料需包含活動名稱與負責老師' });
     }
 
+    let normalizedEventDate;
+    if (common_data.event_date !== undefined) {
+      const hasRawDate =
+        common_data.event_date !== null && String(common_data.event_date).trim() !== '';
+      normalizedEventDate = parseExcelDate(common_data.event_date);
+      if (hasRawDate && !normalizedEventDate) {
+        return res.status(400).json({ message: '日期格式無效，請使用 YYYY-MM-DD 或 DD/MM/YYYY' });
+      }
+    }
+
     const sysCfg = await loadSystemConfig();
-    const normalizedEventDate =
-      common_data.event_date !== undefined ? parseExcelDate(common_data.event_date) : undefined;
     const isVolunteer = common_data.record_type === 'volunteer';
+    const cleanCommon = { ...common_data };
+    delete cleanCommon._id;
 
     const docsToInsert = [];
     const affectedStudentIds = new Set();
@@ -1351,7 +1557,7 @@ router.post('/batch', async (req, res) => {
 
       affectedStudentIds.add(resolved.student_id);
       docsToInsert.push({
-        ...common_data,
+        ...cleanCommon,
         ...(normalizedEventDate !== undefined ? { event_date: normalizedEventDate } : {}),
         participation_type: common_data.participation_type || '隊際',
         student_id: resolved.student_id,
@@ -1384,7 +1590,7 @@ router.post('/batch', async (req, res) => {
 });
 
 // =========================================================================
-// 8. 查詢單筆紀錄詳情（置於 /options、/stats、/export 之後）
+// 8. 查詢單筆紀錄詳情（置於 /options、/stats、/export、/template 之後）
 // =========================================================================
 router.get('/:id', async (req, res) => {
   try {
@@ -1405,7 +1611,7 @@ router.get('/:id', async (req, res) => {
 });
 
 // =========================================================================
-// 9. 修改單筆紀錄（重算單筆積分並同步更新學生累積總分）
+// 9. 修改單筆紀錄（鎖定學生身分不可變更，且僅在計分相關欄位變動時才重算分數）
 // =========================================================================
 router.put('/:id', async (req, res) => {
   try {
@@ -1420,20 +1626,49 @@ router.put('/:id', async (req, res) => {
     }
 
     const updates = { ...(req.body || {}), updated_by: req.session.teacherId };
+    // 嚴格鎖定學生身分與系統稽核欄位，避免編輯時誤將紀錄搬錯人或造成學號/姓名分裂
     delete updates._id;
     delete updates.student_id;
+    delete updates.student_name;
+    delete updates.academic_year;
+    delete updates.class_name;
+    delete updates.class_no;
     delete updates.created_by;
+    delete updates.created_at;
+    delete updates.import_source;
+    delete updates.total_score;
 
     if (updates.event_date !== undefined) {
-      updates.event_date = parseExcelDate(updates.event_date);
+      const hasRawDate = updates.event_date !== null && String(updates.event_date).trim() !== '';
+      const parsedDate = parseExcelDate(updates.event_date);
+      if (hasRawDate && !parsedDate) {
+        return res.status(400).json({ message: '日期格式無效，請使用 YYYY-MM-DD 或 DD/MM/YYYY' });
+      }
+      updates.event_date = parsedDate;
     }
 
     const nextRecordType = updates.record_type ?? existing.record_type;
-    updates.total_score = await computeRecordScore({
-      scale: updates.scale ?? existing.scale,
-      award: nextRecordType === 'volunteer' ? '沒有' : (updates.award ?? existing.award),
-      teacher_evaluation_score: updates.teacher_evaluation_score ?? existing.teacher_evaluation_score
-    });
+    const nextScale = updates.scale ?? existing.scale;
+    const nextAward = updates.award ?? existing.award;
+    const nextEval =
+      updates.teacher_evaluation_score !== undefined
+        ? Number(updates.teacher_evaluation_score)
+        : existing.teacher_evaluation_score;
+
+    const scoringFieldChanged =
+      nextRecordType !== existing.record_type ||
+      nextScale !== existing.scale ||
+      nextAward !== existing.award ||
+      nextEval !== existing.teacher_evaluation_score;
+
+    // 僅當計分相關欄位（類別、規模、獎項、老師評分）實際變動時才重新計算分數，保護歷史紀錄原分數
+    if (scoringFieldChanged) {
+      updates.total_score = await computeRecordScore({
+        scale: nextScale,
+        award: nextRecordType === 'volunteer' ? '沒有' : nextAward,
+        teacher_evaluation_score: nextEval
+      });
+    }
 
     const updatedRecord = await ActivityRecord.findByIdAndUpdate(
       id,
@@ -1441,7 +1676,9 @@ router.put('/:id', async (req, res) => {
       { new: true, runValidators: true }
     );
 
-    await syncStudentTalentSummary(existing.student_id);
+    if (scoringFieldChanged) {
+      await syncStudentTalentSummary(existing.student_id);
+    }
 
     res.json({
       message: '紀錄更新成功',
