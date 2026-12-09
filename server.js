@@ -32,6 +32,9 @@ redisClient.connect()
   .then(() => console.log('✅ Redis 已成功連線'))
   .catch(console.error);
 
+// 將 redisClient 掛載於 Express app，供活動紀錄編輯軟鎖（Ephemeral Edit Lock）使用
+app.set('redisClient', redisClient);
+
 const allowedOrigins = (process.env.FRONTEND_URL || 'http://localhost:5173')
   .split(',')
   .map((o) => o.trim())
