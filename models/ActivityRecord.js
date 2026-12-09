@@ -98,6 +98,16 @@ const ActivityRecordSchema = new mongoose.Schema(
       default: '',
       trim: true // 當 award 為「其他」時註明（如：最佳男主角）
     },
+    custom_award_score: {
+      type: Number,
+      min: 0,
+      max: 4,
+      default: null // 當 award === '其他' 時，由管理員核定的獎項分數（0 參與性質 ～ 4 等同冠軍；null 代表沿用預設 1 分）
+    },
+    score_reviewed: {
+      type: Boolean,
+      default: false // 管理員是否已核定此筆「其他」獎項的分數
+    },
     has_certificate: {
       type: Boolean,
       default: false

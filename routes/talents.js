@@ -65,6 +65,16 @@ const SCHOOL_OPTIONS = {
     '生物科', '地理科', '物理科', '科學科', '音樂科', '家政科', '商科',
     '設計與科技科', '普通話科', '視藝科', '經濟科', '電腦科', '創意媒體科',
     '歷史與文化科', '體育科', '校園電視台', '攝影學會', 'Smartteen', '高中OLE', '其他'
+  ],
+  teacher_names: [
+    '何志偉', '余耀祖', '余雁真', '冼詠恩', '劉梓欣', '劉潔雯', '劉美姿校長', '劉芳鳴',
+    '劉靜怡', '吳凱琪', '呂靖', '周以勒', '周幗瑛', '周淑仁', '張作儀', '張慧敏',
+    '張灝森', '曾建達', '朱超平副校長', '李偉基', '李嘉雯', '李婉玲', '李靖廉', '林國華',
+    '林子華', '林孝雯', '林家銘副校長', '林志偉', '梁卓宏', '楊偉文', '楊卓諺', '楊大衛',
+    '游子潔', '潘佩珊', '潘振光', '王俊強', '王燕強', '王美紅', '盧毅豪', '程妍',
+    '羅麗桃', '翟澧鳴', '范梓軒', '莊慧詩', '莊榮發', '蔡嘉豪', '蔡崇信', '蔡智慧',
+    '蔡淑萍', '袁可龍', '謝敏玲', '連盈盈', '鄧鳴鳳', '鄭紫善', '鍾寶珍', '鍾穗霞',
+    '鍾耀榮', '關樹明', '阮嘉雯', '陳錦帆', '魏進彥', '黃國源副校長', '黃琬懿', '黃紫薇'
   ]
 };
 
@@ -322,15 +332,37 @@ const resolveStudentFromHistory = async ({ student_id, academic_year, class_name
   };
 };
 
-// 計算單筆紀錄分數
-const computeRecordScore = async ({ scale, award, teacher_evaluation_score }, cachedConfig = undefined) => {
+// 驗證並正規化管理員核定的「其他」獎項分數（僅允許 null 或 0~4 整數）
+const parseCustomAwardScore = (raw) => {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const num = Number(raw);
+  if (!Number.isInteger(num) || num < 0 || num > 4) return NaN;
+  return num;
+};
+
+// 計算單筆紀錄分數（當 award === '其他' 且管理員已核定 custom_award_score [0~4] 時，優先採用核定獎項分）
+const computeRecordScore = async (
+  { scale, award, custom_award_score, teacher_evaluation_score },
+  cachedConfig = undefined
+) => {
   const perf = Number(teacher_evaluation_score) || 2;
   const cfg = cachedConfig !== undefined ? cachedConfig : await loadSystemConfig();
 
-  if (!cfg) return perf;
+  const hasValidCustom =
+    award === '其他' &&
+    custom_award_score !== null &&
+    custom_award_score !== undefined &&
+    custom_award_score !== '' &&
+    [0, 1, 2, 3, 4].includes(Number(custom_award_score));
+
+  if (!cfg) {
+    return perf + (hasValidCustom ? Number(custom_award_score) : 0);
+  }
 
   const scopePts = Number(getScoreValue(cfg.scope_scores, scale)) || 0;
-  const awardPts = Number(getScoreValue(cfg.award_scores, award)) || 0;
+  const awardPts = hasValidCustom
+    ? Number(custom_award_score)
+    : Number(getScoreValue(cfg.award_scores, award)) || 0;
   const rawPerfPts = getScoreValue(cfg.performance_scores, String(perf));
   const perfPts = rawPerfPts !== undefined ? Number(rawPerfPts) : perf;
   return scopePts + awardPts + perfPts;
@@ -393,6 +425,7 @@ const buildQueryFilter = (query = {}) => {
     has_certificate,
     has_trophy_or_medal,
     missing_other_note,
+    pending_other_score,
     smart_tag,
     smart_tag_mode,
     date_from,
@@ -517,6 +550,20 @@ const buildQueryFilter = (query = {}) => {
         { other_award_note: null },
         { other_award_note: /^\s*$/ }
       ]
+    });
+  }
+
+  // 一鍵篩出 award === '其他' 且尚未由管理員核定獎項分數（score_reviewed !== true）的紀錄
+  const pendingBool = parseQueryBool(pending_other_score);
+  if (pendingBool === true) {
+    andConditions.push({
+      award: '其他',
+      score_reviewed: { $ne: true }
+    });
+  } else if (pendingBool === false) {
+    andConditions.push({
+      award: '其他',
+      score_reviewed: true
     });
   }
 
@@ -658,6 +705,34 @@ router.get('/stats', async (req, res) => {
                 total_score_sum: { $sum: { $ifNull: ['$total_score', 0] } },
                 total_service_hours: { $sum: { $ifNull: ['$service_hours', 0] } },
                 unique_students: { $addToSet: '$student_id' },
+                top3_award_records: {
+                  $sum: {
+                    $cond: [
+                      {
+                        $in: [
+                          '$award',
+                          ['第一名/冠軍/金獎', '第二名/亞軍/銀獎', '第三名/季軍/銅獎']
+                        ]
+                      },
+                      1,
+                      0
+                    ]
+                  }
+                },
+                pending_other_scores: {
+                  $sum: {
+                    $cond: [
+                      {
+                        $and: [
+                          { $eq: ['$award', '其他'] },
+                          { $ne: ['$score_reviewed', true] }
+                        ]
+                      },
+                      1,
+                      0
+                    ]
+                  }
+                },
                 missing_other_notes: {
                   $sum: {
                     $cond: [
@@ -704,6 +779,8 @@ router.get('/stats', async (req, res) => {
       total_score_sum: 0,
       total_service_hours: 0,
       unique_students: [],
+      top3_award_records: 0,
+      pending_other_scores: 0,
       missing_other_notes: 0
     };
 
@@ -712,6 +789,8 @@ router.get('/stats', async (req, res) => {
       award_records: ov.award_records,
       volunteer_records: ov.volunteer_records,
       unique_student_count: ov.unique_students.length,
+      top3_award_records: ov.top3_award_records,
+      pending_other_scores: ov.pending_other_scores,
       total_score_sum: ov.total_score_sum,
       total_service_hours: ov.total_service_hours,
       missing_other_notes: ov.missing_other_notes,
@@ -1454,9 +1533,32 @@ router.post('/', async (req, res) => {
     }
 
     const isVolunteer = payload.record_type === 'volunteer';
+    const effectiveAward = isVolunteer ? '沒有' : (payload.award || '沒有');
+
+    let customAwardScore = null;
+    let scoreReviewed = false;
+    if (
+      !isVolunteer &&
+      effectiveAward === '其他' &&
+      req.session.role === 'admin' &&
+      payload.custom_award_score !== undefined &&
+      payload.custom_award_score !== null &&
+      payload.custom_award_score !== ''
+    ) {
+      const parsedCustom = parseCustomAwardScore(payload.custom_award_score);
+      if (Number.isNaN(parsedCustom)) {
+        return res.status(400).json({
+          message: '「其他」獎項分數必須為 0 至 4 的整數（0 參與性質 ～ 4 等同冠軍）'
+        });
+      }
+      customAwardScore = parsedCustom;
+      scoreReviewed = parsedCustom !== null;
+    }
+
     const totalScore = await computeRecordScore({
       scale: payload.scale,
-      award: isVolunteer ? '沒有' : payload.award,
+      award: effectiveAward,
+      custom_award_score: customAwardScore,
       teacher_evaluation_score: payload.teacher_evaluation_score
     });
 
@@ -1471,10 +1573,15 @@ router.post('/', async (req, res) => {
 
     const cleanPayload = { ...payload };
     delete cleanPayload._id;
+    delete cleanPayload.custom_award_score;
+    delete cleanPayload.score_reviewed;
 
     const newRecord = await ActivityRecord.create({
       ...cleanPayload,
       ...(normalizedEventDate !== undefined ? { event_date: normalizedEventDate } : {}),
+      award: effectiveAward,
+      custom_award_score: customAwardScore,
+      score_reviewed: scoreReviewed,
       student_id: resolved.student_id,
       student_name: resolved.student_name,
       academic_year: resolved.academic_year,
@@ -1498,7 +1605,7 @@ router.post('/', async (req, res) => {
 });
 
 // =========================================================================
-// 7. 批次建立隊際比賽／集體義工紀錄
+// 7. 批次建立同一比賽多位參賽學生紀錄（支援每行學生各自獨立設定獎項、其他獎項註明、表現分與獎勵）
 // =========================================================================
 router.post('/batch', async (req, res) => {
   try {
@@ -1527,6 +1634,8 @@ router.post('/batch', async (req, res) => {
     const isVolunteer = common_data.record_type === 'volunteer';
     const cleanCommon = { ...common_data };
     delete cleanCommon._id;
+    delete cleanCommon.custom_award_score;
+    delete cleanCommon.score_reviewed;
 
     const docsToInsert = [];
     const affectedStudentIds = new Set();
@@ -1545,11 +1654,41 @@ router.post('/batch', async (req, res) => {
         });
       }
 
-      const evalScore = stu.teacher_evaluation_score || common_data.teacher_evaluation_score || 2;
+      // 每行學生獨立獎項與明細（若學生列未傳入則 fallback 至 common_data）
+      const stuAward = isVolunteer ? '沒有' : (stu.award ?? common_data.award ?? '沒有');
+      const stuOtherNote =
+        stu.other_award_note !== undefined
+          ? String(stu.other_award_note || '').trim()
+          : String(common_data.other_award_note || '').trim();
+      const evalScore = parseScore(
+        stu.teacher_evaluation_score ?? common_data.teacher_evaluation_score ?? 2
+      );
+
+      let stuCustomScore = null;
+      let stuScoreReviewed = false;
+      if (
+        !isVolunteer &&
+        stuAward === '其他' &&
+        req.session.role === 'admin' &&
+        stu.custom_award_score !== undefined &&
+        stu.custom_award_score !== null &&
+        stu.custom_award_score !== ''
+      ) {
+        const parsedCustom = parseCustomAwardScore(stu.custom_award_score);
+        if (Number.isNaN(parsedCustom)) {
+          return res.status(400).json({
+            message: `學生 ${resolved.student_name} 的「其他」獎項分數必須為 0 至 4 的整數`
+          });
+        }
+        stuCustomScore = parsedCustom;
+        stuScoreReviewed = parsedCustom !== null;
+      }
+
       const totalScore = await computeRecordScore(
         {
           scale: common_data.scale,
-          award: isVolunteer ? '沒有' : common_data.award,
+          award: stuAward,
+          custom_award_score: stuCustomScore,
           teacher_evaluation_score: evalScore
         },
         sysCfg
@@ -1559,12 +1698,48 @@ router.post('/batch', async (req, res) => {
       docsToInsert.push({
         ...cleanCommon,
         ...(normalizedEventDate !== undefined ? { event_date: normalizedEventDate } : {}),
-        participation_type: common_data.participation_type || '隊際',
+        participation_type:
+          stu.participation_type ||
+          common_data.participation_type ||
+          (students.length > 1 ? '隊際' : '個人'),
         student_id: resolved.student_id,
         student_name: resolved.student_name,
         academic_year: resolved.academic_year,
         class_name: resolved.class_name,
         class_no: resolved.class_no,
+        award: stuAward,
+        other_award_note: stuOtherNote,
+        custom_award_score: stuCustomScore,
+        score_reviewed: stuScoreReviewed,
+        has_certificate:
+          stu.has_certificate !== undefined
+            ? Boolean(stu.has_certificate)
+            : Boolean(common_data.has_certificate),
+        has_trophy_or_medal:
+          stu.has_trophy_or_medal !== undefined
+            ? Boolean(stu.has_trophy_or_medal)
+            : Boolean(common_data.has_trophy_or_medal),
+        prize_item:
+          stu.prize_item !== undefined
+            ? String(stu.prize_item || '').trim()
+            : String(common_data.prize_item || '').trim(),
+        student_cash_prize:
+          stu.student_cash_prize !== undefined
+            ? Number(stu.student_cash_prize) || 0
+            : Number(common_data.student_cash_prize) || 0,
+        teacher_cash_prize:
+          stu.teacher_cash_prize !== undefined
+            ? Number(stu.teacher_cash_prize) || 0
+            : Number(common_data.teacher_cash_prize) || 0,
+        recommended_merit:
+          stu.recommended_merit !== undefined
+            ? String(stu.recommended_merit || '').trim()
+            : String(common_data.recommended_merit || '').trim(),
+        merit_count:
+          stu.merit_count !== undefined
+            ? Number(stu.merit_count) || 0
+            : Number(common_data.merit_count) || 0,
+        ...(stu.smart_tags !== undefined ? { smart_tags: stu.smart_tags } : {}),
         teacher_evaluation_score: evalScore,
         total_score: totalScore,
         import_source: 'web_form_batch',
@@ -1580,7 +1755,7 @@ router.post('/batch', async (req, res) => {
     }
 
     res.status(201).json({
-      message: `成功為 ${createdRecords.length} 位同學建立隊際紀錄`,
+      message: `成功為 ${createdRecords.length} 位同學建立比賽紀錄`,
       count: createdRecords.length,
       records: createdRecords
     });
@@ -1629,6 +1804,7 @@ const EDITABLE_RECORD_FIELDS = [
   'activity_type',
   'award',
   'other_award_note',
+  'custom_award_score',
   'has_certificate',
   'has_trophy_or_medal',
   'prize_item',
@@ -1659,6 +1835,11 @@ const isRecordFieldEqual = (field, valA, valB) => {
     const keyA = formatDateKeyUTC(parseExcelDate(valA));
     const keyB = formatDateKeyUTC(parseExcelDate(valB));
     return keyA === keyB;
+  }
+  if (field === 'custom_award_score') {
+    const normA = valA === null || valA === undefined || valA === '' ? null : Number(valA);
+    const normB = valB === null || valB === undefined || valB === '' ? null : Number(valB);
+    return normA === normB;
   }
   if (field === 'smart_tags') {
     const objA = valA && typeof valA === 'object' ? valA : {};
@@ -1794,7 +1975,7 @@ router.delete('/:id/lock', async (req, res) => {
 });
 
 // =========================================================================
-// 9C. 修改單筆紀錄（含 Redis 軟鎖檢查 + 3-Way 欄位自動合併 + 原子樂觀鎖 + 鎖定學生身分）
+// 9C. 修改單筆紀錄（一般教師可修正文字資料；僅管理員可核定「其他」獎項的 0~4 獎項分數）
 // =========================================================================
 router.put('/:id', async (req, res) => {
   try {
@@ -1852,6 +2033,33 @@ router.put('/:id', async (req, res) => {
     delete updates.force_override;
     delete updates.import_source;
     delete updates.total_score;
+    delete updates.score_reviewed;
+
+    // 權限與格式檢查：「其他」獎項的專屬獎項分數（custom_award_score）僅限管理員（admin）修改，且限定 0~4 整數
+    const callerSentCustomScore = updates.custom_award_score !== undefined;
+    if (callerSentCustomScore) {
+      if (req.session.role !== 'admin') {
+        const triedToChange = !isRecordFieldEqual(
+          'custom_award_score',
+          updates.custom_award_score,
+          existing.custom_award_score ?? null
+        );
+        if (triedToChange) {
+          return res.status(403).json({
+            message: '權限不足：只有系統管理員可核定或修改「其他」獎項的獎項分數'
+          });
+        }
+        delete updates.custom_award_score;
+      } else {
+        const parsedCustom = parseCustomAwardScore(updates.custom_award_score);
+        if (Number.isNaN(parsedCustom)) {
+          return res.status(400).json({
+            message: '「其他」獎項分數必須為 0 至 4 的整數（0 參與性質 ～ 4 等同冠軍）'
+          });
+        }
+        updates.custom_award_score = parsedCustom;
+      }
+    }
 
     if (updates.event_date !== undefined) {
       const hasRawDate = updates.event_date !== null && String(updates.event_date).trim() !== '';
@@ -1946,17 +2154,42 @@ router.put('/:id', async (req, res) => {
         ? Number(updates.teacher_evaluation_score)
         : existing.teacher_evaluation_score;
 
+    // 同步處理 custom_award_score 與 score_reviewed 狀態
+    if (nextAward !== '其他') {
+      if (existing.custom_award_score !== null && existing.custom_award_score !== undefined) {
+        updates.custom_award_score = null;
+        updates.score_reviewed = false;
+      } else {
+        delete updates.custom_award_score;
+      }
+    } else if (req.session.role === 'admin' && updates.custom_award_score !== undefined) {
+      // 管理員明確核定了「其他」獎項分數（即使核定為 1 分，也標記為 score_reviewed: true）
+      updates.score_reviewed = updates.custom_award_score !== null;
+    } else if (existing.award !== '其他' && nextAward === '其他') {
+      // 由非「其他」改為「其他」但尚未核分 -> 排入待管理員核定清單
+      updates.custom_award_score = null;
+      updates.score_reviewed = false;
+    }
+
+    const prevCustomScore =
+      existing.custom_award_score !== undefined ? existing.custom_award_score : null;
+    const nextCustomScore =
+      updates.custom_award_score !== undefined ? updates.custom_award_score : prevCustomScore;
+
     const scoringFieldChanged =
       nextRecordType !== existing.record_type ||
       nextScale !== existing.scale ||
       nextAward !== existing.award ||
-      nextEval !== existing.teacher_evaluation_score;
+      nextEval !== existing.teacher_evaluation_score ||
+      !isRecordFieldEqual('custom_award_score', nextCustomScore, prevCustomScore) ||
+      (req.session.role === 'admin' && updates.score_reviewed === true);
 
-    // 僅當計分相關欄位（類別、規模、獎項、老師評分）實際變動時才重新計算分數，保護歷史紀錄原分數
+    // 僅當計分相關欄位（類別、規模、獎項、管理員核定獎項分、老師評分）實際變動時才重新計算分數
     if (scoringFieldChanged) {
       updates.total_score = await computeRecordScore({
         scale: nextScale,
         award: nextRecordType === 'volunteer' ? '沒有' : nextAward,
+        custom_award_score: nextRecordType === 'volunteer' ? null : nextCustomScore,
         teacher_evaluation_score: nextEval
       });
     }

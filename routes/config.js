@@ -282,7 +282,7 @@ router.post('/recalculate', requireRole('admin'), async (req, res) => {
     }
 
     const targetRecords = await ActivityRecord.find(recordFilter)
-      .select('_id record_type scale award teacher_evaluation_score total_score')
+      .select('_id record_type scale award custom_award_score teacher_evaluation_score total_score')
       .lean();
 
     const bulkOps = [];
@@ -290,7 +290,14 @@ router.post('/recalculate', requireRole('admin'), async (req, res) => {
       const perf = Number(rec.teacher_evaluation_score) || 2;
       const scopePts = Number(cfg.scope_scores[rec.scale]) || 0;
       const awardKey = rec.record_type === 'volunteer' ? '沒有' : rec.award;
-      const awardPts = Number(cfg.award_scores[awardKey]) || 0;
+      const hasCustomOtherScore =
+        awardKey === '其他' &&
+        rec.custom_award_score !== null &&
+        rec.custom_award_score !== undefined &&
+        [0, 1, 2, 3, 4].includes(Number(rec.custom_award_score));
+      const awardPts = hasCustomOtherScore
+        ? Number(rec.custom_award_score)
+        : Number(cfg.award_scores[awardKey]) || 0;
       const rawPerfPts = cfg.performance_scores[String(perf)];
       const perfPts = rawPerfPts !== undefined ? Number(rawPerfPts) : perf;
       const nextScore = scopePts + awardPts + perfPts;
